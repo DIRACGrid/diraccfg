@@ -747,26 +747,28 @@ class CFG:
         :return: String with the contents of the CFG
         """
         indentation = "  "
-        cfgString = ""
+        # Accumulate the pieces in a list and join them once: growing a string
+        # with += and calling listSections()/listOptions() for every entry is
+        # quadratic in the number of entries/values
+        cfgLines: list[str] = []
         for entryName in self.__orderedList:
             if entryName in self.__commentDict:
                 for commentLine in List.fromChar(self.__commentDict[entryName], "\n"):
-                    cfgString += f"{tabLevelString}#{commentLine}\n"
-            if entryName in self.listSections():
-                cfgString += f"{tabLevelString}{entryName}\n{tabLevelString}{{\n"
-                cfgString += cast(CFG, self.__dataDict[entryName]).serialize(f"{tabLevelString}{indentation}")
-                cfgString += "%s}\n" % tabLevelString
-            elif entryName in self.listOptions():
-                valueList = List.fromChar(cast(str, self.__dataDict[entryName]))
-                if len(valueList) == 0:
-                    cfgString += f"{tabLevelString}{entryName} = \n"
-                else:
-                    cfgString += f"{tabLevelString}{entryName} = {valueList[0]}\n"
-                    for value in valueList[1:]:
-                        cfgString += f"{tabLevelString}{entryName} += {value}\n"
+                    cfgLines.append(f"{tabLevelString}#{commentLine}\n")
+            entryValue = self.__dataDict[entryName]
+            if not isinstance(entryValue, str):
+                cfgLines.append(f"{tabLevelString}{entryName}\n{tabLevelString}{{\n")
+                cfgLines.append(entryValue.serialize(f"{tabLevelString}{indentation}"))
+                cfgLines.append("%s}\n" % tabLevelString)
             else:
-                raise ValueError("Oops. There is an entry in the order which is not a section nor an option")
-        return cfgString
+                valueList = List.fromChar(entryValue)
+                if len(valueList) == 0:
+                    cfgLines.append(f"{tabLevelString}{entryName} = \n")
+                else:
+                    cfgLines.append(f"{tabLevelString}{entryName} = {valueList[0]}\n")
+                    for value in valueList[1:]:
+                        cfgLines.append(f"{tabLevelString}{entryName} += {value}\n")
+        return "".join(cfgLines)
 
     @gCFGSynchro
     def clone(self) -> CFG:
@@ -1001,6 +1003,18 @@ class CFG:
         currentLevel = self
         currentlyParsedString = ""
         currentComment = ""
+        # Consecutive "+=" lines for the same option (e.g. a long list serialized
+        # one value per line) are accumulated and appended at once: appending
+        # them one by one copies the whole growing value each time (quadratic).
+        # Holds at most one (cfg, optionName, [values still to append])
+        pendingAppend: list[tuple[CFG, str, list[str]]] = []
+
+        def flushPendingAppend() -> None:
+            if pendingAppend:
+                pendingCFG, pendingName, pendingValues = pendingAppend.pop()
+                if pendingValues:
+                    pendingCFG.appendToOption(pendingName, "".join(pendingValues))
+
         for line in data.split("\n"):
             line = line.strip()
             if len(line) < 1:
@@ -1010,6 +1024,7 @@ class CFG:
                 continue
             for index in range(len(line)):
                 if line[index] == "{":
+                    flushPendingAppend()
                     currentlyParsedString = currentlyParsedString.strip()
                     currentLevel.createNewSection(currentlyParsedString, currentComment)
                     levelList.append(currentLevel)
@@ -1017,6 +1032,7 @@ class CFG:
                     currentlyParsedString = ""
                     currentComment = ""
                 elif line[index] == "}":
+                    flushPendingAppend()
                     try:
                         currentLevel = levelList.pop()
                     except IndexError:
@@ -1024,6 +1040,7 @@ class CFG:
                             "The cfg file seems to close more sections than it opens (i.e. to many '}' vs '{'"
                         ) from None
                 elif line[index] == "=":
+                    flushPendingAppend()
                     lFields = line.split("=")
                     currentLevel.setOption(lFields[0].strip(), "=".join(lFields[1:]).strip(), currentComment)
                     currentlyParsedString = ""
@@ -1031,12 +1048,21 @@ class CFG:
                     break
                 elif line[index : index + 2] == "+=":
                     valueList = line.split("+=")
-                    currentLevel.appendToOption(valueList[0].strip(), f", {'+='.join(valueList[1:]).strip()}")
+                    optionName = valueList[0].strip()
+                    valueToAppend = f", {'+='.join(valueList[1:]).strip()}"
+                    if pendingAppend and pendingAppend[0][0] is currentLevel and pendingAppend[0][1] == optionName:
+                        pendingAppend[0][2].append(valueToAppend)
+                    else:
+                        flushPendingAppend()
+                        # The first append is done straight away so that errors are raised at the same point
+                        currentLevel.appendToOption(optionName, valueToAppend)
+                        pendingAppend.append((currentLevel, optionName, []))
                     currentlyParsedString = ""
                     currentComment = ""
                     break
                 else:
                     currentlyParsedString += line[index]
+        flushPendingAppend()
         # At this point, the levelList should be empty
         if levelList:
             raise ValueError("The cfg file seems to open more sections than it closes (i.e. to many '{' vs '}'")
