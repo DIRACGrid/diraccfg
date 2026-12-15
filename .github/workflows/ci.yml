@@ -113,3 +113,19 @@ jobs:
       # https://docs.pypi.org/trusted-publishers/
       - name: Publish package
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+
+  # The one check the branch ruleset requires: its name does not change with
+  # the matrices above. publish-pypi is excluded on purpose: it only runs on
+  # tag pushes, behind the `pypi` environment approval.
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [pre-commit, pytest, build-pypi]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every job passed or was skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "${RESULTS}"
+          [[ ! "${RESULTS}" =~ failure|cancelled ]]
