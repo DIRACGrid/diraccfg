@@ -807,3 +807,48 @@ def test_clone():
     b.setOption("c/d", "2")
     assert a.getOption("c/d") == "3"
     assert b.getOption("c/d") == "2"
+
+
+def test_serialize_long_list_roundtrip():
+    """A long list is serialized one value per line and loaded back identically (used to be quadratic)"""
+    values = [f"LFN:/lhcb/data/2024/{i:08d}.dst" for i in range(20000)]
+    cfg = CFG()
+    cfg.setOption("InputData", ", ".join(values))
+    cfg.setOption("Other", "1")
+    sub = CFG()
+    sub.setOption("List", "a, b, c")
+    cfg.createNewSection("Sub", contents=sub)
+    serialized = cfg.serialize()
+    assert serialized.startswith(f"InputData = {values[0]}\nInputData += {values[1]}\n")
+    # InputData lines, Other, then "Sub", "{", 3 List lines and "}"
+    assert serialized.count("\n") == len(values) + 1 + 6
+    loaded = CFG().loadFromBuffer(serialized)
+    assert loaded.getOption("InputData", []) == values
+    assert loaded.getOption("Sub/List", []) == ["a", "b", "c"]
+    assert loaded.serialize() == serialized
+
+
+@pytest.mark.parametrize(
+    "data, expected",
+    [
+        # appends to the same option are concatenated in order
+        ("a = 1\na += 2\na += 3", {"a": "1, 2, 3"}),
+        # interleaved appends to different options
+        ("a = 1\nb = x\na += 2\nb += y\na += 3", {"a": "1, 2, 3", "b": "x, y"}),
+        # a new assignment after appends replaces the value
+        ("a = 1\na += 2\na = 9\na += 10", {"a": "9, 10"}),
+        # appends inside a section, with the same name as an option outside
+        ("a = 1\nS\n{\na = x\na += y\n}\na += 2", {"a": "1, 2", "S/a": "x, y"}),
+        # appends with a path
+        ("S\n{\na = x\n}\nS/a += y\nS/a += z", {"S/a": "x, y, z"}),
+    ],
+)
+def test_loadFromBuffer_appends(data, expected):
+    cfg = CFG().loadFromBuffer(data)
+    for key, value in expected.items():
+        assert cfg.getOption(key) == value
+
+
+def test_loadFromBuffer_append_undeclared():
+    with pytest.raises(KeyError, match="Option b has not been declared"):
+        CFG().loadFromBuffer("a = 1\na += 2\nb += 3")
